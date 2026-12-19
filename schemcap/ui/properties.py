@@ -57,9 +57,10 @@ class PropertyPanel(QWidget):
         doc.subscribe(self._doc_changed)
 
     # -- selection --------------------------------------------------------------------
-    def show_components(self, comp_ids: list[str]) -> None:
+    def show_components(self, comp_ids: list[str], note_ids: list[str] = ()) -> None:
         sch = self.doc.schematic
         comp_ids = [c for c in comp_ids if c in sch.components]
+        self._note_count = sum(1 for n in note_ids if n in sch.notes)
         if comp_ids == self.comp_ids and self._fields:
             self._refresh_values()
             return
@@ -86,8 +87,13 @@ class PropertyPanel(QWidget):
         sch = self.doc.schematic
         comps = [sch.components[c] for c in self.comp_ids]
         if not comps:
-            self.title.setText("Nothing selected")
-            self.hint.setText("Select a part to edit it here, or double-click a part to open its editor.")
+            n = getattr(self, "_note_count", 0)
+            if n:
+                self.title.setText("Text comment" if n == 1 else f"{n} text comments")
+                self.hint.setText("Double-click a comment, or use Edit > Edit Text, to change its text and size.")
+            else:
+                self.title.setText("Nothing selected")
+                self.hint.setText("Select a part to edit it here, or double-click a part to open its editor.")
             self._building = False
             return
         symbol_ids = {c.symbol_id for c in comps}

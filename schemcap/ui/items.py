@@ -5,11 +5,11 @@ from __future__ import annotations
 import itertools
 
 from PySide6.QtCore import QLineF, QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QFontMetricsF, QPainter, QPainterPath, QPainterPathStroker, QPen
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPainterPathStroker, QPen
 from PySide6.QtWidgets import QGraphicsItem, QGraphicsLineItem, QStyleOptionGraphicsItem
 
 from ..core.geometry import orient
-from ..core.model import Component, Wire
+from ..core.model import Component, Note, Wire
 from ..core.symbols import SymbolDef
 from .render import (
     HIGHLIGHT_COLOR,
@@ -207,6 +207,64 @@ class WireItem(QGraphicsLineItem):
         pen.setCapStyle(Qt.RoundCap)
         painter.setPen(pen)
         painter.drawLine(self.line())
+
+
+def note_font(size: int) -> QFont:
+    font = QFont(TEXT_FONT)
+    font.setPixelSize(max(1, int(size)))
+    return font
+
+
+class NoteItem(QGraphicsItem):
+    """A free text comment. Its position is the top-left corner of the text."""
+
+    kind = "note"
+    PAD = 2.0
+
+    def __init__(self, note: Note):
+        super().__init__()
+        self.setFlag(QGraphicsItem.ItemIsSelectable, True)
+        self.setZValue(2)
+        self.update_from(note)
+
+    @property
+    def note_id(self) -> str:
+        return self.note.id
+
+    def update_from(self, note: Note) -> None:
+        self.prepareGeometryChange()
+        self.note = note
+        self.setPos(note.x, note.y)
+        self._font = note_font(note.size)
+        fm = QFontMetricsF(self._font)
+        self._lines = note.text.split("\n")
+        self._step = fm.lineSpacing()
+        width = max((fm.horizontalAdvance(t) for t in self._lines), default=0.0)
+        self._rect = QRectF(0, 0, max(width, 4.0), self._step * len(self._lines))
+        self._ascent = fm.ascent()
+        self.update()
+
+    def text_rect(self) -> QRectF:
+        return QRectF(self._rect)
+
+    def boundingRect(self) -> QRectF:
+        return self._rect.adjusted(-self.PAD - 1, -self.PAD - 1, self.PAD + 1, self.PAD + 1)
+
+    def shape(self) -> QPainterPath:
+        path = QPainterPath()
+        path.addRect(self._rect.adjusted(-self.PAD, -self.PAD, self.PAD, self.PAD))
+        return path
+
+    def paint(self, painter: QPainter, option, widget=None) -> None:
+        selected = self.isSelected()
+        painter.setFont(self._font)
+        painter.setPen(QPen(SELECT_COLOR if selected else TEXT_COLOR))
+        for i, line in enumerate(self._lines):
+            painter.drawText(QPointF(0, self._ascent + i * self._step), line)
+        if selected:
+            painter.setPen(QPen(SELECT_COLOR, 0.6, Qt.DashLine))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRect(self._rect.adjusted(-self.PAD, -self.PAD, self.PAD, self.PAD))
 
 
 class JunctionItem(QGraphicsItem):

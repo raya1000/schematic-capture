@@ -13,18 +13,20 @@ from ..core.document import Document
 from ..core.geometry import Point, point_on_segment, snap_point
 from ..core.model import Component, Schematic
 from ..core.netlist import extract
-from .items import ComponentItem, JunctionItem, WireItem, WirePreviewItem
+from .items import ComponentItem, JunctionItem, NoteItem, WireItem, WirePreviewItem
 
 CLIP_PREFIX = "schemcap-clip:"
 PIN_PICK_RADIUS = 5
 
-SELECT, PLACE, WIRE = "select", "place", "wire"
+SELECT, PLACE, WIRE, NOTE = "select", "place", "wire", "note"
 
 
 class SchematicScene(QGraphicsScene):
     modeChanged = Signal(str)
     statusMessage = Signal(str)
     editRequested = Signal(str)  # component id (double-click)
+    noteRequested = Signal(int, int)  # place a text comment here (click in note mode)
+    noteEditRequested = Signal(str)  # note id (double-click)
     selectionIdsChanged = Signal()
 
     def __init__(self, doc: Document, parent=None):
@@ -33,6 +35,7 @@ class SchematicScene(QGraphicsScene):
         self.setSceneRect(QRectF(-4000, -3000, 8000, 6000))
         self._comp_items: dict[str, ComponentItem] = {}
         self._wire_items: dict[str, WireItem] = {}
+        self._note_items: dict[str, NoteItem] = {}
         self._junctions: list[JunctionItem] = []
         self._wire_net: dict[str, int] = {}
         self.mode = SELECT
@@ -97,6 +100,18 @@ class SchematicScene(QGraphicsScene):
             else:
                 item.update_from(wire)
 
+        for nid in list(self._note_items):
+            if nid not in sch.notes:
+                self.removeItem(self._note_items.pop(nid))
+        for nid, note in sch.notes.items():
+            item = self._note_items.get(nid)
+            if item is None:
+                item = NoteItem(note)
+                self._note_items[nid] = item
+                self.addItem(item)
+            else:
+                item.update_from(note)
+
         for j in self._junctions:
             self.removeItem(j)
         self._junctions = [JunctionItem(x, y) for x, y in conn.junctions]
@@ -104,17 +119,23 @@ class SchematicScene(QGraphicsScene):
             self.addItem(j)
 
     # -- selection helpers -------------------------------------------------------------
-    def selected_ids(self) -> tuple[list[str], list[str]]:
-        comps, wires = [], []
+    def selected_ids(self) -> tuple[list[str], list[str], list[str]]:
+        """Selected (component ids, wire ids, text comment ids)."""
+        comps, wires, notes = [], [], []
         for it in self.selectedItems():
             if isinstance(it, ComponentItem):
                 comps.append(it.comp_id)
             elif isinstance(it, WireItem):
                 wires.append(it.wire_id)
-        return comps, wires
+            elif isinstance(it, NoteItem):
+                notes.append(it.note_id)
+        return comps, wires, notes
 
-    def select_ids(self, comp_ids=(), wire_ids=()) -> None:
+    def select_ids(self, comp_ids=(), wire_ids=(), note_ids=()) -> None:
         self.clearSelection()
+        for nid in note_ids:
+            if nid in self._note_items:
+                self._note_items[nid].setSelected(True)
         for cid in comp_ids:
             if cid in self._comp_items:
                 self._comp_items[cid].setSelected(True)
@@ -124,6 +145,9 @@ class SchematicScene(QGraphicsScene):
 
     def component_item(self, cid: str) -> ComponentItem | None:
         return self._comp_items.get(cid)
+
+    def note_item(self, nid: str) -> NoteItem | None:
+        return self._note_items.get(nid)
 
     # -- modes -------------------------------------------------------------------------
     def set_mode(self, mode: str) -> None:
@@ -140,6 +164,7 @@ class SchematicScene(QGraphicsScene):
             SELECT: "Select: click or drag a box. Drag parts to move. Click a pin end to start a wire.",
             PLACE: "Place: click to drop. R rotate, X mirror, Esc to stop.",
             WIRE: "Wire: click to start and to add bends; end on a pin or wire. Space flips the corner. Esc stops.",
+            NOTE: "Text: click where the comment should start. Esc to stop.",
         }
         self.statusMessage.emit(hints[mode])
 
@@ -161,6 +186,25 @@ class SchematicScene(QGraphicsScene):
 
     def start_wire(self) -> None:
         self.set_mode(WIRE)
+
+    def start_note(self) -> None:
+        self.set_mode(SELECT)
+        self.clearSelection()
+        self.set_mode(NOTE)
+
+    def place_note(self, text: str, x: int, y: int, size: int = 10) -> str | None:
+        """Add a text comment as one undoable step and select it. Returns its id."""
+        note = self.doc.edit("Add text", lambda s: edits.place_note(s, text, x, y, size))
+        if note is None:
+            return None
+        self.select_ids(note_ids=[note.id])
+        return note.id
+
+    def edit_note(self, note_id: str, text: str, size: int) -> None:
+        if note_id not in self.doc.schematic.notes:
+            return
+        self.doc.edit("Edit text", lambda s: edits.set_note(s, note_id, text=text, size=size))
+        self.select_ids(note_ids=[note_id])
 
     def cancel(self) -> None:
         """Esc: finish the current wire, else leave the current mode, else clear selection."""
@@ -187,7 +231,7 @@ class SchematicScene(QGraphicsScene):
             self._place_rot = (self._place_rot + (-90 if self._place_mirror else 90)) % 360
             self._update_ghost()
             return
-        comps, _ = self.selected_ids()
+        comps, _, _ = self.selected_ids()
         if comps:
             self.doc.edit("Rotate", lambda s: edits.rotate_components(s, self.lib, comps))
             self.select_ids(comps)
@@ -199,25 +243,25 @@ class SchematicScene(QGraphicsScene):
                 self._place_rot = (self._place_rot + 180) % 360
             self._update_ghost()
             return
-        comps, _ = self.selected_ids()
+        comps, _, _ = self.selected_ids()
         if comps:
             self.doc.edit("Mirror", lambda s: edits.mirror_components(s, self.lib, comps))
             self.select_ids(comps)
 
     def delete_selection(self) -> None:
-        comps, wires = self.selected_ids()
-        if comps or wires:
-            self.doc.edit("Delete", lambda s: edits.delete_items(s, comps, wires))
+        comps, wires, notes = self.selected_ids()
+        if comps or wires or notes:
+            self.doc.edit("Delete", lambda s: edits.delete_items(s, comps, wires, notes))
 
     def select_all(self) -> None:
-        for it in list(self._comp_items.values()) + list(self._wire_items.values()):
+        for it in [*self._comp_items.values(), *self._wire_items.values(), *self._note_items.values()]:
             it.setSelected(True)
 
     def copy_selection(self) -> bool:
-        comps, wires = self.selected_ids()
-        if not comps and not wires:
+        comps, wires, notes = self.selected_ids()
+        if not comps and not wires and not notes:
             return False
-        clip = edits.copy_items(self.doc.schematic, comps, wires)
+        clip = edits.copy_items(self.doc.schematic, comps, wires, notes)
         # Plain text keeps clipboard ownership simple and lets parts be pasted
         # between two running editors.
         QApplication.clipboard().setText(CLIP_PREFIX + json.dumps(clip))
@@ -294,7 +338,7 @@ class SchematicScene(QGraphicsScene):
     # -- mouse ------------------------------------------------------------------------------
     def _top_item(self, pos: QPointF):
         for it in self.items(pos, Qt.IntersectsItemShape, Qt.DescendingOrder, QTransform()):
-            if isinstance(it, (ComponentItem, WireItem)) and not getattr(it, "ghost", False):
+            if isinstance(it, (ComponentItem, WireItem, NoteItem)) and not getattr(it, "ghost", False):
                 return it
         return None
 
@@ -319,6 +363,11 @@ class SchematicScene(QGraphicsScene):
             )
             self._ghost.comp.refdes = edits.new_component(self.doc.schematic, self.lib, sid, 0, 0).refdes
             self._update_ghost()
+            event.accept()
+            return
+
+        if self.mode == NOTE:
+            self.noteRequested.emit(*snapped)
             event.accept()
             return
 
@@ -371,9 +420,9 @@ class SchematicScene(QGraphicsScene):
             delta = (snapped[0] - self._drag_origin[0], snapped[1] - self._drag_origin[1])
             if delta != self._drag_delta:
                 self._drag_delta = delta
-                comps, wires = self.selected_ids()
+                comps, wires, notes = self.selected_ids()
                 preview = self.doc.schematic.copy()
-                edits.move_items(preview, self.lib, comps, wires, *delta)
+                edits.move_items(preview, self.lib, comps, wires, *delta, note_ids=notes)
                 self.render_schematic(preview)
             return
         if not event.buttons():
@@ -386,9 +435,9 @@ class SchematicScene(QGraphicsScene):
             self._drag_origin = None
             self._drag_delta = (0, 0)
             if delta != (0, 0):
-                comps, wires = self.selected_ids()
-                self.doc.edit("Move", lambda s: edits.move_items(s, self.lib, comps, wires, *delta))
-                self.select_ids(comps, wires)
+                comps, wires, notes = self.selected_ids()
+                self.doc.edit("Move", lambda s: edits.move_items(s, self.lib, comps, wires, *delta, note_ids=notes))
+                self.select_ids(comps, wires, notes)
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -404,6 +453,12 @@ class SchematicScene(QGraphicsScene):
             self.clearSelection()
             item.setSelected(True)
             self.editRequested.emit(item.comp_id)
+            event.accept()
+            return
+        if isinstance(item, NoteItem):
+            self.clearSelection()
+            item.setSelected(True)
+            self.noteEditRequested.emit(item.note_id)
             event.accept()
             return
         super().mouseDoubleClickEvent(event)

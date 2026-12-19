@@ -53,6 +53,8 @@ package under `schemcap/` stays the code to edit.
 | Delete | Del or Backspace |
 | Undo / redo | Ctrl+Z / Ctrl+Y |
 | Copy / paste / duplicate | Ctrl+C / Ctrl+V / Ctrl+D (pasted parts get new designators) |
+| Add a text comment | T (Place > Text Comment), click where the text should start, type it (several lines are fine) and pick a size. Ctrl+Enter finishes. Comments move, copy, delete and export like parts; they never reach the netlist. |
+| Change a comment | Double-click it (or Edit > Edit Text). Clearing the text deletes it. |
 | Edit properties | Double-click a part for its pop-up editor, or use the Properties panel. Tick a property to show its value on the schematic. |
 | Renumber parts | Edit > Annotate (top to bottom, left to right) |
 | Zoom / pan | Mouse wheel, middle-drag; F fits everything |

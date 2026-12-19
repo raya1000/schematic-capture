@@ -288,7 +288,7 @@ def test_copy_paste_renumbers(lib):
     sch = rc_lowpass(lib)
     ids = [c.id for c in sch.components.values() if c.refdes == "R1"]
     clip = edits.copy_items(sch, ids, [])
-    new, _ = edits.paste_items(sch, lib, clip, 0, 200)
+    new, _, _ = edits.paste_items(sch, lib, clip, 0, 200)
     assert sch.components[new[0]].refdes == "R2"
 
 
@@ -465,3 +465,44 @@ def test_filter_blocks(lib):
         assert sym.category == "Filters" and [p.name for p in sym.pins] == ["in", "out"]
         keys = [p.key for p in sym.props]
         assert ("bw" in keys) == band and {"f0", "order", "type", "z0"} <= set(keys)
+
+
+# -- text comments ---------------------------------------------------------------
+def test_notes_edit_and_round_trip(lib, tmp_path):
+    sch = rc_lowpass(lib)
+    before = get_writer("spice").write(build_circuit(sch, lib))
+    assert "notes" not in sch.to_dict()  # files without comments are unchanged
+    n = edits.place_note(sch, "Corner at 1.6 kHz\nC1 is film  ", 100, -80, size=14)
+    assert edits.place_note(sch, "   ", 0, 0) is None
+    assert (n.text, n.size) == ("Corner at 1.6 kHz\nC1 is film", 14)
+    edits.set_note(sch, n.id, size=500)
+    assert n.size == 72
+    edits.move_items(sch, lib, [], [], 10, 20, note_ids=[n.id])
+    assert (n.x, n.y) == (110, -60)
+    # comments never reach the netlist
+    assert get_writer("spice").write(build_circuit(sch, lib)) == before
+    assert not check(sch, lib) or all(n.id not in i.item_ids for i in check(sch, lib))
+
+    path = tmp_path / "noted.schx"
+    fileio.save(sch, lib, path)
+    loaded, _ = fileio.load(path, lib)
+    assert loaded.notes[n.id].to_dict() == n.to_dict()
+
+    clip = edits.copy_items(sch, [], [], [n.id])
+    _, _, (new_id,) = edits.paste_items(sch, lib, clip, 0, 100)
+    assert new_id != n.id and sch.notes[new_id].y == n.y + 100
+    edits.set_note(sch, new_id, text="")  # blank text deletes it
+    assert new_id not in sch.notes
+    edits.delete_items(sch, [], [], [n.id])
+    assert not sch.notes
+
+
+def test_note_undo(lib):
+    doc = Document(lib)
+    note = doc.edit("Add text", lambda s: edits.place_note(s, "hello", 0, 0))
+    doc.edit("Edit text", lambda s: edits.set_note(s, note.id, text="hello world"))
+    assert doc.schematic.notes[note.id].text == "hello world"
+    doc.undo()
+    assert doc.schematic.notes[note.id].text == "hello"
+    doc.undo()
+    assert not doc.schematic.notes

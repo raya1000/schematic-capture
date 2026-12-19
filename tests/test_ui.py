@@ -359,3 +359,61 @@ def test_custom_symbol_reload_keeps_placed_parts(qtbot, tmp_path, monkeypatch):
     w.doc.mark_saved()
     w.close()
     w.deleteLater()
+
+
+# -- text comments ---------------------------------------------------------------
+def notes(win):
+    return list(win.doc.schematic.notes.values())
+
+
+def test_place_edit_move_and_delete_text_comment(win, monkeypatch):
+    answers = [("Bias network\nkeep short", 12)]
+    monkeypatch.setattr(win, "_ask_note", lambda *a, **k: answers.pop(0))
+    win.act_note.trigger()
+    assert win.scene.mode == "note" and win.act_note.isChecked()
+    click(win, (41, 58))
+    (n,) = notes(win)
+    assert (n.text, n.size, n.x, n.y) == ("Bias network\nkeep short", 12, 40, 60)
+    assert win.scene.mode == SELECT
+    assert win.scene.selected_ids() == ([], [], [n.id])
+    assert win.props.title.text() == "Text comment"
+    item = win.scene.note_item(n.id)
+    assert item.text_rect().height() > 2 * 12 * 0.9
+
+    # double-click changes it
+    answers.append(("Bias network", 20))
+    _send(win, QEvent.MouseButtonDblClick, (45, 65))
+    (n,) = notes(win)
+    assert (n.text, n.size) == ("Bias network", 20)
+
+    # drag moves it; undo puts it back
+    win.scene.clearSelection()
+    drag(win, (42, 62), (92, 82))
+    (n,) = notes(win)
+    assert (n.x, n.y) == (90, 80)
+    win.act_undo.trigger()
+    assert (notes(win)[0].x, notes(win)[0].y) == (40, 60)
+
+    # copy/paste and delete
+    win.scene.select_ids(note_ids=[n.id])
+    win.act_copy.trigger()
+    win.act_paste.trigger()
+    assert len(notes(win)) == 2
+    win.act_select_all.trigger()
+    win.act_delete.trigger()
+    assert not notes(win)
+
+
+def test_cancelled_text_comment_adds_nothing(win, monkeypatch):
+    monkeypatch.setattr(win, "_ask_note", lambda *a, **k: None)
+    win.act_note.trigger()
+    click(win, (0, 0))
+    assert not notes(win) and not win.doc.can_undo
+    assert win.scene.mode == SELECT
+
+
+def test_text_comment_is_exported(win, tmp_path):
+    win.scene.place_note("Only text", 0, 0, 10)
+    out = tmp_path / "n.svg"
+    assert win.render_image(str(out), "svg")
+    assert "Only text" in out.read_text(encoding="utf-8")

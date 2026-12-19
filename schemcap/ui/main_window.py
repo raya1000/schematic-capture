@@ -47,10 +47,11 @@ from ..core.symbol_edit import blank_symbol
 from ..core.symbols import SymbolError, SymbolLibrary, is_builtin_file, write_editable_copy
 from ..core.writers import TemplateError, writers
 from . import userlib
-from .items import ComponentItem, JunctionItem, WireItem
+from .items import ComponentItem, JunctionItem, NoteItem, WireItem
+from .notes import NoteDialog
 from .palette import SID_ROLE, SymbolPalette
 from .properties import PropertyDialog, PropertyPanel
-from .scene import PLACE, SELECT, WIRE, SchematicScene
+from .scene import NOTE, PLACE, SELECT, WIRE, SchematicScene
 from .symbol_editor import SymbolEditor
 from .view import SchematicView
 
@@ -152,10 +153,13 @@ class MainWindow(QMainWindow):
         self._build_actions()
         self.scene.selectionIdsChanged.connect(self._selection_changed)
         self.scene.editRequested.connect(self._edit_component)
+        self.scene.noteRequested.connect(self._add_note_at)
+        self.scene.noteEditRequested.connect(self._edit_note)
         self.scene.statusMessage.connect(lambda m: self.statusBar().showMessage(m))
         self.scene.modeChanged.connect(self._mode_changed)
         self.doc.subscribe(self._doc_changed)
         self.scene.set_mode(SELECT)
+        self.act_edit_note.setEnabled(False)
 
         self._autosave = QTimer(self, interval=AUTOSAVE_MS)
         self._autosave.timeout.connect(self._write_recovery)
@@ -217,6 +221,9 @@ class MainWindow(QMainWindow):
 
         self.act_select = a("&Select", lambda: self.scene.set_mode(SELECT), None, checkable=True)
         self.act_wire = a("&Wire", self.scene.start_wire, "W", "Draw wires", checkable=True)
+        self.act_note = a("&Text Comment", self.scene.start_note, "T",
+                          "Click on the schematic to add a text comment", checkable=True)
+        self.act_edit_note = a("Edit Te&xt…", self.edit_selected_note, None, "Change the selected text comment")
         self.act_escape = a("Cancel", self.scene.cancel, "Esc")
         self.act_ground = a("Place &Ground", lambda: self._choose_symbol("ground"), "G")
         self.act_label = a("Place Net &Label", lambda: self._choose_symbol("netlabel"), "L")
@@ -251,10 +258,10 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addActions([self.act_cut, self.act_copy, self.act_paste, self.act_dup, self.act_delete])
         m.addSeparator()
-        m.addActions([self.act_select_all, self.act_rotate, self.act_mirror, self.act_annotate])
+        m.addActions([self.act_select_all, self.act_rotate, self.act_mirror, self.act_annotate, self.act_edit_note])
 
         m = mb.addMenu("&Place")
-        m.addActions([self.act_select, self.act_wire, self.act_ground, self.act_label, self.act_resistor,
+        m.addActions([self.act_select, self.act_wire, self.act_note, self.act_ground, self.act_label, self.act_resistor,
                       self.act_capacitor])
 
         m = mb.addMenu("&View")
@@ -298,7 +305,7 @@ class MainWindow(QMainWindow):
         tb.addSeparator()
         tb.addActions([self.act_undo, self.act_redo])
         tb.addSeparator()
-        tb.addActions([self.act_select, self.act_wire, self.act_rotate, self.act_mirror, self.act_delete])
+        tb.addActions([self.act_select, self.act_wire, self.act_note, self.act_rotate, self.act_mirror, self.act_delete])
         tb.addSeparator()
         tb.addActions([self.act_fit, self.act_check, self.act_show_netlist])
         self._update_recent_menu()
@@ -316,12 +323,14 @@ class MainWindow(QMainWindow):
     def _mode_changed(self, mode: str) -> None:
         self.act_select.setChecked(mode == SELECT)
         self.act_wire.setChecked(mode == WIRE)
-        cursor = Qt.CrossCursor if mode in (WIRE, PLACE) else Qt.ArrowCursor
+        self.act_note.setChecked(mode == NOTE)
+        cursor = {WIRE: Qt.CrossCursor, PLACE: Qt.CrossCursor, NOTE: Qt.IBeamCursor}.get(mode, Qt.ArrowCursor)
         self.view.viewport().setCursor(cursor)
 
     def _selection_changed(self) -> None:
-        comps, _ = self.scene.selected_ids()
-        self.props.show_components(comps)
+        comps, _, notes = self.scene.selected_ids()
+        self.props.show_components(comps, notes)
+        self.act_edit_note.setEnabled(len(notes) == 1)
 
     def _choose_symbol(self, sid: str) -> None:
         self.scene.start_place(sid)
@@ -336,6 +345,37 @@ class MainWindow(QMainWindow):
         self._prop_dialog = dlg
         dlg.show()
         dlg.panel.focus_first_field()
+
+    # -- text comments ----------------------------------------------------------------------
+    def _ask_note(self, title: str, text: str = "", size: int = 10) -> tuple[str, int] | None:
+        """Show the comment dialog; returns (text, size), or None if cancelled."""
+        dlg = NoteDialog(title, text, size, self)
+        return dlg.values() if dlg.exec() else None
+
+    def _add_note_at(self, x: int, y: int) -> None:
+        result = self._ask_note("Add Text Comment", size=self._last_note_size)
+        self.scene.set_mode(SELECT)
+        if result:
+            text, size = result
+            if self.scene.place_note(text, x, y, size):
+                self._last_note_size = size
+        self.view.setFocus()
+
+    def _edit_note(self, nid: str) -> None:
+        note = self.doc.schematic.notes.get(nid)
+        if note is None:
+            return
+        result = self._ask_note("Edit Text Comment", note.text, note.size)
+        if result:
+            self.scene.edit_note(nid, *result)
+        self.view.setFocus()
+
+    def edit_selected_note(self) -> None:
+        _, _, notes = self.scene.selected_ids()
+        if len(notes) == 1:
+            self._edit_note(notes[0])
+
+    _last_note_size = 10
 
     def _cut(self) -> None:
         if self.scene.copy_selection():
@@ -429,7 +469,7 @@ class MainWindow(QMainWindow):
         item = self.palette.tree.currentItem()
         sid = item.data(0, SID_ROLE) if item else None
         if not sid:
-            comps, _ = self.scene.selected_ids()
+            comps, _, _ = self.scene.selected_ids()
             if comps:
                 sid = self.doc.schematic.components[comps[0]].symbol_id
         if sid and sid in self.library:
@@ -730,7 +770,7 @@ class MainWindow(QMainWindow):
         self.scene.clearSelection()
         rect = QRectF()
         for it in self.scene.items():
-            if isinstance(it, (ComponentItem, WireItem, JunctionItem)):
+            if isinstance(it, (ComponentItem, WireItem, JunctionItem, NoteItem)):
                 rect = rect.united(it.sceneBoundingRect())
         rect = rect.adjusted(-20, -20, 20, 20) if not rect.isNull() else QRectF(0, 0, 100, 100)
         if kind == "png":
@@ -766,6 +806,7 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, "Keyboard shortcuts", (
             "Click a palette entry, or drag it onto the canvas, to place a part.\n\n"
             "W  draw wire (click to bend, end on a pin or wire; Space flips the corner)\n"
+            "T  text comment (click where it goes; double-click a comment to change it)\n"
             "R  rotate    X  mirror    Del  delete\n"
             "G  ground    L  net label    Shift+R  resistor    C  capacitor\n"
             "Esc  stop the current tool / clear selection\n"

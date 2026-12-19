@@ -107,12 +107,48 @@ class Wire:
 
 
 @dataclass
+class Note:
+    """A free text comment on the sheet. It has no electrical meaning.
+
+    ``(x, y)`` is the top-left corner of the first line; ``size`` is the text
+    height in scene units (component labels use 9). Text may span several lines.
+    """
+
+    text: str
+    x: int
+    y: int
+    size: int = 10
+    id: str = field(default_factory=new_id)
+
+    MIN_SIZE = 4
+    MAX_SIZE = 72
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "text": self.text, "at": [self.x, self.y], "size": self.size}
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Note:
+        return cls(
+            text=str(d.get("text", "")),
+            x=int(d["at"][0]),
+            y=int(d["at"][1]),
+            size=clamp_note_size(d.get("size", 10)),
+            id=d["id"],
+        )
+
+
+def clamp_note_size(size: Any) -> int:
+    return max(Note.MIN_SIZE, min(Note.MAX_SIZE, int(size)))
+
+
+@dataclass
 class Schematic:
     title: str = "Untitled"
     components: dict[str, Component] = field(default_factory=dict)
     wires: dict[str, Wire] = field(default_factory=dict)
     directives: str = ""
     model_files: list[str] = field(default_factory=list)
+    notes: dict[str, Note] = field(default_factory=dict)
 
     # -- editing helpers -------------------------------------------------
     def add_component(self, comp: Component) -> Component:
@@ -125,6 +161,10 @@ class Schematic:
         self.wires[wire.id] = wire
         return wire
 
+    def add_note(self, note: Note) -> Note:
+        self.notes[note.id] = note
+        return note
+
     def copy(self) -> Schematic:
         return copy.deepcopy(self)
 
@@ -136,6 +176,8 @@ class Schematic:
             "wires": [w.to_dict() for w in self.wires.values()],
             "directives": self.directives,
             "modelFiles": list(self.model_files),
+            # left out when empty so files without comments stay as they were
+            **({"notes": [n.to_dict() for n in self.notes.values()]} if self.notes else {}),
         }
 
     @classmethod
@@ -149,4 +191,6 @@ class Schematic:
             sch.add_component(Component.from_dict(cd))
         for wd in d.get("wires", []):
             sch.add_wire(Wire.from_dict(wd))
+        for nd in d.get("notes", []):
+            sch.add_note(Note.from_dict(nd))
         return sch

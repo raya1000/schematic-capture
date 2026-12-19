@@ -11,7 +11,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from .geometry import Point, normalize_rotation, point_on_segment
-from .model import Component, Schematic, SymbolSource, Wire, new_id
+from .model import Component, Note, Schematic, SymbolSource, Wire, clamp_note_size, new_id
 from .refdes import next_refdes
 
 
@@ -80,6 +80,26 @@ def _all_pin_points(sch: Schematic, symbols: SymbolSource | None) -> set[Point]:
     return pts
 
 
+# -- text comments ---------------------------------------------------------------
+def place_note(sch: Schematic, text: str, x: int, y: int, size: int = 10) -> Note | None:
+    """Add a text comment. Blank text adds nothing and returns None."""
+    if not text.strip():
+        return None
+    return sch.add_note(Note(text=text.rstrip(), x=x, y=y, size=clamp_note_size(size)))
+
+
+def set_note(sch: Schematic, note_id: str, *, text: str | None = None, size: int | None = None) -> None:
+    """Change a comment's text or size. Setting blank text deletes the comment."""
+    n = sch.notes[note_id]
+    if text is not None:
+        if not text.strip():
+            del sch.notes[note_id]
+            return
+        n.text = text.rstrip()
+    if size is not None:
+        n.size = clamp_note_size(size)
+
+
 # -- moving -----------------------------------------------------------------
 def _move_wire_ends(sch: Schematic, moves: dict[Point, Point], skip: set[str]) -> None:
     for w in sch.wires.values():
@@ -92,12 +112,15 @@ def _move_wire_ends(sch: Schematic, moves: dict[Point, Point], skip: set[str]) -
 
 
 def move_items(sch: Schematic, symbols: SymbolSource, comp_ids: Iterable[str], wire_ids: Iterable[str],
-               dx: int, dy: int, *, stretch: bool = True) -> None:
-    """Move components and wires. Wires attached to moved pins or moved wire
-    ends stretch to follow (rubber-banding) unless ``stretch`` is False."""
+               dx: int, dy: int, *, stretch: bool = True, note_ids: Iterable[str] = ()) -> None:
+    """Move components, wires and text comments. Wires attached to moved pins or
+    moved wire ends stretch to follow (rubber-banding) unless ``stretch`` is False."""
     comp_ids, wire_ids = set(comp_ids), set(wire_ids)
     if dx == 0 and dy == 0:
         return
+    for nid in set(note_ids):
+        sch.notes[nid].x += dx
+        sch.notes[nid].y += dy
     moves: dict[Point, Point] = {}
     for cid in comp_ids:
         c = sch.components[cid]
@@ -159,7 +182,10 @@ def mirror_components(sch: Schematic, symbols: SymbolSource, comp_ids: Iterable[
 
 
 # -- deleting -----------------------------------------------------------------
-def delete_items(sch: Schematic, comp_ids: Iterable[str], wire_ids: Iterable[str]) -> None:
+def delete_items(sch: Schematic, comp_ids: Iterable[str], wire_ids: Iterable[str],
+                 note_ids: Iterable[str] = ()) -> None:
+    for nid in note_ids:
+        sch.notes.pop(nid, None)
     for cid in comp_ids:
         sch.components.pop(cid, None)
     for wid in wire_ids:
@@ -188,17 +214,21 @@ def set_properties(sch: Schematic, comp_id: str, *, refdes: str | None = None,
 
 
 # -- clipboard -----------------------------------------------------------------
-def copy_items(sch: Schematic, comp_ids: Iterable[str], wire_ids: Iterable[str]) -> dict[str, Any]:
+def copy_items(sch: Schematic, comp_ids: Iterable[str], wire_ids: Iterable[str],
+               note_ids: Iterable[str] = ()) -> dict[str, Any]:
     return {
         "format": "schemcap-clip",
         "components": [sch.components[i].to_dict() for i in comp_ids if i in sch.components],
         "wires": [sch.wires[i].to_dict() for i in wire_ids if i in sch.wires],
+        "notes": [sch.notes[i].to_dict() for i in note_ids if i in sch.notes],
     }
 
 
-def paste_items(sch: Schematic, symbols: SymbolSource, clip: dict[str, Any], dx: int, dy: int) -> tuple[list[str], list[str]]:
-    """Paste clipboard content offset by (dx, dy) with new ids and refdes."""
-    new_comps, new_wires = [], []
+def paste_items(sch: Schematic, symbols: SymbolSource, clip: dict[str, Any], dx: int, dy: int
+                ) -> tuple[list[str], list[str], list[str]]:
+    """Paste clipboard content offset by (dx, dy) with new ids and refdes.
+    Returns the new (component ids, wire ids, note ids)."""
+    new_comps, new_wires, new_notes = [], [], []
     reserved: set[str] = set()
     for cd in clip.get("components", []):
         c = Component.from_dict(cd)
@@ -220,4 +250,11 @@ def paste_items(sch: Schematic, symbols: SymbolSource, clip: dict[str, Any], dx:
         w.y2 += dy
         if sch.add_wire(w):
             new_wires.append(w.id)
-    return new_comps, new_wires
+    for nd in clip.get("notes", []):
+        n = Note.from_dict(nd)
+        n.id = new_id()
+        n.x += dx
+        n.y += dy
+        sch.add_note(n)
+        new_notes.append(n.id)
+    return new_comps, new_wires, new_notes
