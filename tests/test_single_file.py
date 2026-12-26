@@ -75,3 +75,12 @@ def test_committed_copy_is_current():
     assert build_single_file.is_current(), (
         "dist/schemcap_app.py does not match the package: run python tools/build_single_file.py and commit it"
     )
+
+
+def test_file_starts_with_the_filled_in_header(bundle):
+    import schemcap
+
+    lines = bundle.read_text(encoding="utf-8").splitlines()
+    assert lines[1:3] == ["# schemcap_app.py", f"# {schemcap.__date__}  Revision {schemcap.__version__}"]
+    wanted = (ROOT / "tools" / "header.txt").read_text(encoding="utf-8").splitlines()[2:]
+    assert [line[2:] for line in lines[3:3 + len(wanted)]] == wanted

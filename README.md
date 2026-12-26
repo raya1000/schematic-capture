@@ -41,6 +41,10 @@ the committed copy no longer matches the package
 (`python tools/build_single_file.py --check` runs the same test locally). The
 package under `schemcap/` stays the code to edit.
 
+Every build starts with the text in `tools/header.txt`, with the file name,
+date and revision filled in. Raise `__version__` and `__date__` in
+`schemcap/__init__.py` with every delivery; they are the only place to change.
+
 ## Using the editor
 
 | Task | How |

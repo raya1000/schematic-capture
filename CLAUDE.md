@@ -9,6 +9,9 @@
   `dist/schemcap_app.py` is committed (the rest of `dist/` is not): commit the
   rebuilt copy in the same pull request. CI runs
   `python tools/build_single_file.py --check` and fails if it is stale.
+- Deliverable files start with the text in `tools/header.txt` (file name, date
+  and revision filled in by the build script). Raise `__version__` and
+  `__date__` in `schemcap/__init__.py` with every delivery.
 - If a change adds a new data file or a new way of loading files from the
   package folder, update `tools/build_single_file.py` so the single file still
   carries everything, and keep `tests/test_single_file.py` passing.

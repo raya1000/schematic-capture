@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "schemcap"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Schematic capture front end with SPICE and JSON netlist output"
 readme = "README.md"
 license = "GPL-3.0-or-later"
@@ -20,6 +20,9 @@ schemcap-netlist = "schemcap.cli:main"
 
 [project.gui-scripts]
 schemcap = "schemcap.__main__:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "schemcap.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["schemcap*"]
